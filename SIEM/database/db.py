@@ -304,7 +304,13 @@ def get_dashboard_stats(time_range="24h"):
             SELECT
                 COUNT(*) AS total_events,
                 COALESCE(
-                    SUM(CASE WHEN severity = 'High' THEN 1 ELSE 0 END), 0
+                    SUM(
+                        CASE
+                            WHEN UPPER(TRIM(severity)) = 'HIGH' THEN 1
+                            ELSE 0
+                        END
+                    ),
+                    0
                 ) AS high_severity,
                 COALESCE(
                     SUM(CASE WHEN event_id = 4625 THEN 1 ELSE 0 END), 0
@@ -334,11 +340,11 @@ def get_dashboard_stats(time_range="24h"):
         # Events grouped by severity
         severity_query = """
             SELECT
-                COALESCE(severity, 'Unknown') AS severity,
+                COALESCE(UPPER(TRIM(severity)), 'UNKNOWN') AS severity,
                 COUNT(*) AS total
             FROM security_events
         """ + where_clause + """
-            GROUP BY severity
+            GROUP BY COALESCE(UPPER(TRIM(severity)), 'UNKNOWN')
         """
 
         cursor.execute(severity_query, time_values)
@@ -355,6 +361,224 @@ def get_dashboard_stats(time_range="24h"):
             "failed_logins": result["failed_logins"],
             "severity_counts": severity_counts
         }
+
+    finally:
+        connection.close()
+
+# Get Security Events Over Time
+def get_events_over_time(time_range="24h"):
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        # Validate selected time range
+        get_time_condition(time_range)
+
+        modifier = TIME_RANGE_MODIFIERS[time_range]
+
+        if modifier is None:
+            return []
+
+        # Select hourly or daily intervals
+        if time_range in ("1h", "24h"):
+            interval = "1 hour"
+        else:
+            interval = "1 day"
+
+        # Generate continuous time intervals, including empty periods
+        query = """
+            WITH RECURSIVE time_slots(slot_start) AS (
+                SELECT datetime('now', ?)
+
+                UNION ALL
+
+                SELECT datetime(slot_start, '+' || ?)
+                FROM time_slots
+                WHERE datetime(slot_start, '+' || ?) < datetime('now')
+            )
+            SELECT
+                strftime('%Y-%m-%d %H:%M', slot_start) AS time_period,
+                (
+                    SELECT COUNT(*)
+                    FROM security_events
+                    WHERE datetime(timestamp) >= slot_start
+                    AND datetime(timestamp) < datetime(slot_start, '+' || ?)
+                    AND datetime(timestamp) <= datetime('now')
+                ) AS total_events
+            FROM time_slots
+            WHERE slot_start < datetime('now')
+            ORDER BY slot_start ASC
+        """
+
+        cursor.execute(
+            query,
+            (modifier, interval, interval, interval)
+        )
+
+        return [
+            dict(row)
+            for row in cursor.fetchall()
+        ]
+
+    finally:
+        connection.close()
+
+# Get Events Grouped by Source
+def get_events_by_source(time_range="24h"):
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        time_condition, time_values = get_time_condition(time_range)
+
+        query = """
+            SELECT
+                COALESCE(NULLIF(TRIM(source), ''), 'Unknown') AS source,
+                COUNT(*) AS total_events
+            FROM security_events
+        """
+
+        if time_condition:
+            query += " WHERE " + time_condition
+
+        query += """
+            GROUP BY source
+            ORDER BY total_events DESC
+        """
+
+        cursor.execute(query, time_values)
+
+        return [dict(row) for row in cursor.fetchall()]
+
+    finally:
+        connection.close()
+
+# Get Events Grouped by Computer
+def get_events_by_computer(time_range="24h"):
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        time_condition, time_values = get_time_condition(time_range)
+
+        query = """
+            SELECT
+                COALESCE(NULLIF(TRIM(computer), ''), 'Unknown') AS computer,
+                COUNT(*) AS total_events
+            FROM security_events
+        """
+
+        if time_condition:
+            query += " WHERE " + time_condition
+
+        query += """
+            GROUP BY computer
+            ORDER BY total_events DESC
+        """
+
+        cursor.execute(query, time_values)
+
+        return [dict(row) for row in cursor.fetchall()]
+
+    finally:
+        connection.close()
+
+# Get Failed Login Events Grouped by Computer
+def get_failed_logins_by_computer(time_range="24h"):
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        time_condition, time_values = get_time_condition(time_range)
+
+        query = """
+            SELECT
+                COALESCE(NULLIF(TRIM(computer), ''), 'Unknown') AS computer,
+                COUNT(*) AS failed_logins
+            FROM security_events
+            WHERE event_id = 4625
+        """
+
+        if time_condition:
+            query += " AND " + time_condition
+
+        query += """
+            GROUP BY computer
+            ORDER BY failed_logins DESC
+        """
+
+        cursor.execute(query, time_values)
+
+        return [dict(row) for row in cursor.fetchall()]
+
+    finally:
+        connection.close()
+
+# Get Failed Login Events Over Time by Computer
+def get_failed_logins_over_time(time_range="24h"):
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        time_condition, time_values = get_time_condition(time_range)
+
+        query = """
+            SELECT
+                strftime('%Y-%m-%d %H:00', datetime(timestamp)) AS time_period,
+                COALESCE(NULLIF(TRIM(computer), ''), 'Unknown') AS computer,
+                COUNT(*) AS failed_logins
+            FROM security_events
+            WHERE event_id = 4625
+        """
+
+        if time_condition:
+            query += " AND " + time_condition
+
+        query += """
+            GROUP BY time_period, computer
+            ORDER BY time_period ASC
+        """
+
+        cursor.execute(query, time_values)
+
+        return [dict(row) for row in cursor.fetchall()]
+
+    finally:
+        connection.close()
+
+        # Get Sysmon Events Grouped by Event ID
+def get_sysmon_event_distribution(time_range="24h"):
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        time_condition, time_values = get_time_condition(time_range)
+
+        query = """
+            SELECT
+                event_id,
+                COUNT(*) AS total_events
+            FROM security_events
+            WHERE source = 'Microsoft-Windows-Sysmon'
+        """
+
+        if time_condition:
+            query += " AND " + time_condition
+
+        query += """
+            GROUP BY event_id
+            ORDER BY total_events DESC
+        """
+
+        cursor.execute(query, time_values)
+
+        return [dict(row) for row in cursor.fetchall()]
 
     finally:
         connection.close()

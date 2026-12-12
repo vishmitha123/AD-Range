@@ -1,13 +1,33 @@
+
 from fastapi import FastAPI, Query
 from pydantic import BaseModel, field_validator
-from SIEM.database.db import initialize_database, insert_event, get_all_events, get_total_events, insert_alert, get_all_alerts, get_total_alerts, get_dashboard_stats
+
+from SIEM.database.db import (
+    initialize_database,
+    insert_event,
+    get_all_events,
+    get_total_events,
+    insert_alert,
+    get_all_alerts,
+    get_total_alerts,
+    get_dashboard_stats,
+    get_events_over_time,
+    get_events_by_source,
+    get_events_by_computer,
+    get_failed_logins_by_computer,
+    get_failed_logins_over_time,
+    get_sysmon_event_distribution
+)
+
 from SIEM.detection.rules import detect_event
+
 
 app = FastAPI(
     title="AD-Range SIEM API",
     description="Security Information and Event Management API for AD-Range",
     version="1.0.0"
 )
+
 
 class EventCreate(BaseModel):
     timestamp: str
@@ -18,7 +38,6 @@ class EventCreate(BaseModel):
     source: str | None = None
     message: str | None = None
     raw_event: str | None = None
-
 
     # Events Validation
     @field_validator("timestamp")
@@ -51,21 +70,17 @@ def root():
         "message": "AD-Range SIEM API is running"
     }
 
+
 @app.post("/event")
 def create_event(event: EventCreate):
-    # Convert Pydantic model into dictionary
     event_data = event.model_dump()
 
-    # Insert event into database
     new_id = insert_event(event_data)
 
-    # Add database ID to event data
     event_data["id"] = new_id
- 
-    # Run detection engine
+
     alerts = detect_event(event_data)
 
-    # Save generated alerts into database
     for alert in alerts:
         insert_alert(alert)
 
@@ -75,11 +90,8 @@ def create_event(event: EventCreate):
         "alerts": alerts
     }
 
-# Get Endpoint
 
-
-# Get Endpoint - Read Security Events
-
+# Read Security Events
 @app.get("/events")
 def read_events(
     limit: int = Query(default=100, ge=1, le=500),
@@ -118,8 +130,7 @@ def read_events(
     }
 
 
-
-# Get Endpoint - Read Security Alerts
+# Read Security Alerts
 @app.get("/alerts")
 def read_alerts(
     limit: int = Query(default=100, ge=1, le=500),
@@ -138,6 +149,7 @@ def read_alerts(
         "alerts": alerts
     }
 
+
 # Get Dashboard Statistics
 @app.get("/stats")
 def read_dashboard_stats(
@@ -147,3 +159,87 @@ def read_dashboard_stats(
     )
 ):
     return get_dashboard_stats(time_range)
+
+
+# Get Security Events Over Time
+@app.get("/analytics/events-over-time")
+def read_events_over_time(
+    time_range: str = Query(
+        default="24h",
+        pattern="^(1h|24h|7d|30d|all)$"
+    )
+):
+    return {
+        "time_range": time_range,
+        "events_over_time": get_events_over_time(time_range)
+    }
+
+
+# Get Events Grouped by Source
+@app.get("/analytics/events-by-source")
+def read_events_by_source(
+    time_range: str = Query(
+        default="24h",
+        pattern="^(1h|24h|7d|30d|all)$"
+    )
+):
+    return {
+        "time_range": time_range,
+        "events_by_source": get_events_by_source(time_range)
+    }
+
+
+# Get Events Grouped by Computer
+@app.get("/analytics/events-by-computer")
+def read_events_by_computer(
+    time_range: str = Query(
+        default="24h",
+        pattern="^(1h|24h|7d|30d|all)$"
+    )
+):
+    return {
+        "time_range": time_range,
+        "events_by_computer": get_events_by_computer(time_range)
+    }
+
+
+# Get Failed Login Events Grouped by Computer
+@app.get("/analytics/failed-logins-by-computer")
+def read_failed_logins_by_computer(
+    time_range: str = Query(
+        default="24h",
+        pattern="^(1h|24h|7d|30d|all)$"
+    )
+):
+    return {
+        "time_range": time_range,
+        "failed_logins_by_computer": get_failed_logins_by_computer(time_range)
+    }
+
+
+# Get Failed Login Events Over Time
+@app.get("/analytics/failed-logins-over-time")
+def read_failed_logins_over_time(
+    time_range: str = Query(
+        default="24h",
+        pattern="^(1h|24h|7d|30d|all)$"
+    )
+):
+    return {
+        "time_range": time_range,
+        "failed_logins_over_time": get_failed_logins_over_time(time_range)
+    }
+
+
+# Get Sysmon Events Grouped by Event ID
+@app.get("/analytics/sysmon-event-distribution")
+def read_sysmon_event_distribution(
+    time_range: str = Query(
+        default="24h",
+        pattern="^(1h|24h|7d|30d|all)$"
+    )
+):
+    return {
+        "time_range": time_range,
+        "sysmon_event_distribution": get_sysmon_event_distribution(time_range)
+    }
