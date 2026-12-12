@@ -1,6 +1,7 @@
 from fastapi import FastAPI, Query
-from pydantic import BaseModel
-from SIEM.database.db import initialize_database, insert_event, get_all_events, get_total_events
+from pydantic import BaseModel, field_validator
+from SIEM.database.db import initialize_database, insert_event, get_all_events, get_total_events, insert_alert, get_all_alerts, get_total_alerts, get_dashboard_stats
+from SIEM.detection.rules import detect_event
 
 app = FastAPI(
     title="AD-Range SIEM API",
@@ -19,6 +20,31 @@ class EventCreate(BaseModel):
     raw_event: str | None = None
 
 
+    # Events Validation
+    @field_validator("timestamp")
+    @classmethod
+    def validate_timestamp(cls, value):
+        value = value.strip()
+
+        if not value:
+            raise ValueError("Timestamp cannot be empty")
+
+        return value
+
+    @field_validator("computer")
+    @classmethod
+    def validate_computer(cls, value):
+        if value is None:
+            return value
+
+        value = value.strip()
+
+        if not value:
+            raise ValueError("Computer name cannot be empty")
+
+        return value
+
+
 @app.get("/")
 def root():
     return {
@@ -27,27 +53,97 @@ def root():
 
 @app.post("/event")
 def create_event(event: EventCreate):
+    # Convert Pydantic model into dictionary
     event_data = event.model_dump()
 
+    # Insert event into database
     new_id = insert_event(event_data)
+
+    # Add database ID to event data
+    event_data["id"] = new_id
+ 
+    # Run detection engine
+    alerts = detect_event(event_data)
+
+    # Save generated alerts into database
+    for alert in alerts:
+        insert_alert(alert)
 
     return {
         "message": "Security event inserted successfully",
-        "event_id": new_id
+        "event_id": new_id,
+        "alerts": alerts
     }
 
 # Get Endpoint
 
+
+# Get Endpoint - Read Security Events
+
 @app.get("/events")
 def read_events(
     limit: int = Query(default=100, ge=1, le=500),
-    offset: int = Query(default=0, ge=0)
+    offset: int = Query(default=0, ge=0),
+    computer: str | None = Query(default=None),
+    event_type: str | None = Query(default=None),
+    severity: str | None = Query(default=None),
+    event_ids: list[int] | None = Query(default=None),
+    time_range: str = Query(
+        default="24h",
+        pattern="^(1h|24h|7d|30d|all)$"
+    )
 ):
-    events = get_all_events(limit, offset)
-    total = get_total_events()
+    events = get_all_events(
+        limit=limit,
+        offset=offset,
+        computer=computer,
+        event_type=event_type,
+        severity=severity,
+        event_ids=event_ids,
+        time_range=time_range
+    )
+
+    total = get_total_events(
+        computer=computer,
+        event_type=event_type,
+        severity=severity,
+        event_ids=event_ids,
+        time_range=time_range
+    )
 
     return {
         "total_events": total,
         "returned_events": len(events),
         "events": events
     }
+
+
+
+# Get Endpoint - Read Security Alerts
+@app.get("/alerts")
+def read_alerts(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0)
+):
+    alerts = get_all_alerts(
+        limit=limit,
+        offset=offset
+    )
+
+    total = get_total_alerts()
+
+    return {
+        "total_alerts": total,
+        "returned_alerts": len(alerts),
+        "alerts": alerts
+    }
+
+# Get Dashboard Statistics
+@app.get("/stats")
+def read_dashboard_stats(
+    time_range: str = Query(
+        default="24h",
+        pattern="^(1h|24h|7d|30d|all)$"
+    )
+):
+    return get_dashboard_stats(time_range)
